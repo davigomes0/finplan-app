@@ -1,0 +1,343 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum AccountType {
+  CHECKING
+  SAVINGS
+  INVESTMENT
+  CASH
+}
+
+enum TransactionType {
+  INCOME
+  EXPENSE
+  TRANSFER
+}
+
+enum TransactionStatus {
+  PENDING
+  CLEARED
+}
+
+enum CategoryType {
+  INCOME
+  EXPENSE
+}
+
+enum InvoiceStatus {
+  OPEN
+  CLOSED
+  PARTIALLY_PAID
+  PAID
+  OVERDUE
+}
+
+enum RecurrenceFrequency {
+  DAILY
+  WEEKLY
+  MONTHLY
+  YEARLY
+}
+
+enum GoalStatus {
+  ACTIVE
+  COMPLETED
+  ARCHIVED
+}
+
+enum GoalContributionType {
+  DEPOSIT
+  WITHDRAWAL
+}
+
+// ============================================================================
+// MODELS
+// ============================================================================
+
+model Account {
+  id                  String      @id @default(cuid())
+  name                String
+  type                AccountType
+  initialBalanceCents Int         @default(0) @map("initial_balance_cents")
+  color               String?
+  icon                String?
+  archivedAt          DateTime?   @map("archived_at")
+  createdAt           DateTime    @default(now()) @map("created_at")
+  updatedAt           DateTime    @updatedAt @map("updated_at")
+
+  transactions            Transaction[]    @relation("AccountTransactions")
+  incomingTransfers       Transaction[]    @relation("DestinationAccountTransactions")
+  defaultForCreditCards   CreditCard[]     @relation("CreditCardDefaultPaymentAccount")
+  recurrenceRules         RecurrenceRule[] @relation("RecurrenceAccount")
+  incomingRecurrenceRules RecurrenceRule[] @relation("RecurrenceDestinationAccount")
+  linkedGoals             FinancialGoal[]  @relation("GoalLinkedAccount")
+
+  @@index([archivedAt])
+  @@index([type, archivedAt])
+  @@map("accounts")
+}
+
+model CreditCard {
+  id                      String    @id @default(cuid())
+  name                    String
+  brand                   String?
+  lastFourDigits          String?   @map("last_four_digits")
+  limitCents              Int       @map("limit_cents")
+  closingDay              Int       @map("closing_day")
+  dueDay                  Int       @map("due_day")
+  color                   String?
+  defaultPaymentAccountId String?   @map("default_payment_account_id")
+  archivedAt              DateTime? @map("archived_at")
+  createdAt               DateTime  @default(now()) @map("created_at")
+  updatedAt               DateTime  @updatedAt @map("updated_at")
+
+  defaultPaymentAccount Account?            @relation("CreditCardDefaultPaymentAccount", fields: [defaultPaymentAccountId], references: [id], onDelete: SetNull)
+  invoices              CreditCardInvoice[]
+  transactions          Transaction[]
+  recurrenceRules       RecurrenceRule[]
+
+  @@index([archivedAt])
+  @@index([defaultPaymentAccountId])
+  @@map("credit_cards")
+}
+
+model CreditCardInvoice {
+  id               String        @id @default(cuid())
+  creditCardId     String        @map("credit_card_id")
+  referenceYear    Int           @map("reference_year")
+  referenceMonth   Int           @map("reference_month")
+  closingDate      DateTime      @map("closing_date")
+  dueDate          DateTime      @map("due_date")
+  totalAmountCents Int           @default(0) @map("total_amount_cents")
+  paidAmountCents  Int           @default(0) @map("paid_amount_cents")
+  status           InvoiceStatus @default(OPEN)
+  createdAt        DateTime      @default(now()) @map("created_at")
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+
+  creditCard   CreditCard       @relation(fields: [creditCardId], references: [id], onDelete: Restrict)
+  transactions Transaction[]    @relation("InvoiceTransactions")
+  payments     InvoicePayment[]
+
+  @@unique([creditCardId, referenceYear, referenceMonth])
+  @@index([creditCardId, status])
+  @@index([dueDate, status])
+  @@index([referenceYear, referenceMonth])
+  @@map("credit_card_invoices")
+}
+
+model InvoicePayment {
+  id            String   @id @default(cuid())
+  invoiceId     String   @map("invoice_id")
+  transactionId String   @unique @map("transaction_id")
+  amountCents   Int      @map("amount_cents")
+  paidAt        DateTime @map("paid_at")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  invoice     CreditCardInvoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  transaction Transaction       @relation("InvoicePaymentTransaction", fields: [transactionId], references: [id], onDelete: Cascade)
+
+  @@index([invoiceId])
+  @@index([paidAt])
+  @@map("invoice_payments")
+}
+
+model Category {
+  id         String       @id @default(cuid())
+  name       String
+  type       CategoryType
+  icon       String?
+  color      String?
+  parentId   String?      @map("parent_id")
+  archivedAt DateTime?    @map("archived_at")
+  createdAt  DateTime     @default(now()) @map("created_at")
+  updatedAt  DateTime     @updatedAt @map("updated_at")
+
+  parent          Category?        @relation("CategoryHierarchy", fields: [parentId], references: [id], onDelete: Restrict)
+  children        Category[]       @relation("CategoryHierarchy")
+  transactions    Transaction[]
+  budgets         Budget[]
+  recurrenceRules RecurrenceRule[]
+
+  @@index([type, archivedAt])
+  @@index([parentId])
+  @@map("categories")
+}
+
+model Tag {
+  id             String   @id @default(cuid())
+  name           String
+  normalizedName String   @unique @map("normalized_name")
+  color          String?
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  transactions TransactionTag[]
+
+  @@map("tags")
+}
+
+model Transaction {
+  id                       String            @id @default(cuid())
+  description              String
+  notes                    String?
+  amountCents              Int               @map("amount_cents")
+  type                     TransactionType
+  status                   TransactionStatus @default(CLEARED)
+  date                     DateTime
+  purchaseDate             DateTime?         @map("purchase_date")
+  accountId                String?           @map("account_id")
+  destinationAccountId     String?           @map("destination_account_id")
+  creditCardId             String?           @map("credit_card_id")
+  invoiceId                String?           @map("invoice_id")
+  categoryId               String?           @map("category_id")
+  installmentGroupId       String?           @map("installment_group_id")
+  installmentNumber        Int?              @map("installment_number")
+  installmentTotal         Int?              @map("installment_total")
+  recurrenceRuleId         String?           @map("recurrence_rule_id")
+  recurrenceOccurrenceDate DateTime?         @map("recurrence_occurrence_date")
+  createdAt                DateTime          @default(now()) @map("created_at")
+  updatedAt                DateTime          @updatedAt @map("updated_at")
+
+  account            Account?           @relation("AccountTransactions", fields: [accountId], references: [id], onDelete: Restrict)
+  destinationAccount Account?           @relation("DestinationAccountTransactions", fields: [destinationAccountId], references: [id], onDelete: Restrict)
+  creditCard         CreditCard?        @relation(fields: [creditCardId], references: [id], onDelete: Restrict)
+  invoice            CreditCardInvoice? @relation("InvoiceTransactions", fields: [invoiceId], references: [id], onDelete: Restrict)
+  category           Category?          @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  recurrenceRule     RecurrenceRule?    @relation(fields: [recurrenceRuleId], references: [id], onDelete: SetNull)
+  invoicePayment     InvoicePayment?    @relation("InvoicePaymentTransaction")
+  goalContribution   GoalContribution?  @relation("GoalContributionTransaction")
+  tags               TransactionTag[]
+
+  @@unique([recurrenceRuleId, recurrenceOccurrenceDate])
+  @@index([date])
+  @@index([accountId, status, date])
+  @@index([destinationAccountId, status, date])
+  @@index([creditCardId, invoiceId])
+  @@index([invoiceId])
+  @@index([categoryId, type, date])
+  @@index([type, date])
+  @@index([installmentGroupId])
+  @@map("transactions")
+}
+
+model TransactionTag {
+  transactionId String @map("transaction_id")
+  tagId         String @map("tag_id")
+
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  tag         Tag         @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([transactionId, tagId])
+  @@index([tagId])
+  @@map("transaction_tags")
+}
+
+model Budget {
+  id              String   @id @default(cuid())
+  categoryId      String   @map("category_id")
+  year            Int
+  month           Int
+  limitCents      Int      @map("limit_cents")
+  rolloverEnabled Boolean  @default(false) @map("rollover_enabled")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  category Category @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+
+  @@unique([categoryId, year, month])
+  @@index([year, month])
+  @@map("budgets")
+}
+
+model FinancialGoal {
+  id              String     @id @default(cuid())
+  name            String
+  description     String?
+  icon            String?
+  color           String?
+  targetCents     Int        @map("target_cents")
+  currentCents    Int        @default(0) @map("current_cents")
+  deadline        DateTime?
+  status          GoalStatus @default(ACTIVE)
+  linkedAccountId String?    @map("linked_account_id")
+  archivedAt      DateTime?  @map("archived_at")
+  createdAt       DateTime   @default(now()) @map("created_at")
+  updatedAt       DateTime   @updatedAt @map("updated_at")
+
+  linkedAccount Account?           @relation("GoalLinkedAccount", fields: [linkedAccountId], references: [id], onDelete: SetNull)
+  contributions GoalContribution[]
+
+  @@index([status, archivedAt])
+  @@index([linkedAccountId])
+  @@map("financial_goals")
+}
+
+model GoalContribution {
+  id            String               @id @default(cuid())
+  goalId        String               @map("goal_id")
+  type          GoalContributionType
+  amountCents   Int                  @map("amount_cents")
+  date          DateTime
+  note          String?
+  transactionId String?              @unique @map("transaction_id")
+  createdAt     DateTime             @default(now()) @map("created_at")
+
+  goal        FinancialGoal @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  transaction Transaction?  @relation("GoalContributionTransaction", fields: [transactionId], references: [id], onDelete: SetNull)
+
+  @@index([goalId, date])
+  @@map("goal_contributions")
+}
+
+model RecurrenceRule {
+  id                   String              @id @default(cuid())
+  description          String
+  amountCents          Int                 @map("amount_cents")
+  type                 TransactionType
+  frequency            RecurrenceFrequency @default(MONTHLY)
+  interval             Int                 @default(1)
+  dayOfMonth           Int?                @map("day_of_month")
+  startDate            DateTime            @map("start_date")
+  endDate              DateTime?           @map("end_date")
+  isActive             Boolean             @default(true) @map("is_active")
+  accountId            String?             @map("account_id")
+  destinationAccountId String?             @map("destination_account_id")
+  creditCardId         String?             @map("credit_card_id")
+  categoryId           String?             @map("category_id")
+  createdAt            DateTime            @default(now()) @map("created_at")
+  updatedAt            DateTime            @updatedAt @map("updated_at")
+
+  account            Account?              @relation("RecurrenceAccount", fields: [accountId], references: [id], onDelete: Restrict)
+  destinationAccount Account?              @relation("RecurrenceDestinationAccount", fields: [destinationAccountId], references: [id], onDelete: Restrict)
+  creditCard         CreditCard?           @relation(fields: [creditCardId], references: [id], onDelete: Restrict)
+  category           Category?             @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  transactions       Transaction[]
+  exceptions         RecurrenceException[]
+
+  @@index([isActive, startDate, endDate])
+  @@index([accountId])
+  @@index([creditCardId])
+  @@map("recurrence_rules")
+}
+
+model RecurrenceException {
+  id               String   @id @default(cuid())
+  recurrenceRuleId String   @map("recurrence_rule_id")
+  occurrenceDate   DateTime @map("occurrence_date")
+  reason           String?
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  recurrenceRule RecurrenceRule @relation(fields: [recurrenceRuleId], references: [id], onDelete: Cascade)
+
+  @@unique([recurrenceRuleId, occurrenceDate])
+  @@map("recurrence_exceptions")
+}
